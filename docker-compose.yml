@@ -1,0 +1,143 @@
+version: '3.8'
+
+services:
+  # API Gateway - único ponto de entrada (REQ: arquitetura de microsserviços)
+  gateway:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf
+      - ./frontend:/usr/share/nginx/html
+    depends_on:
+      - auth-service
+      - payment-service
+      - content-service
+
+  # Microsserviço de Autenticação (REQ01, REQ02, REQ03, REQ04)
+  auth-service:
+    build: ./auth-service
+    environment:
+      - DATABASE_URL=postgres://user:password@db_auth:5432/auth_db
+      - DB_HOST=db_auth
+      - DB_PORT=5432
+      - DB_NAME=auth_db
+      - DB_USER=user
+      - DB_PASSWORD=password
+      - JWT_SECRET=super_secret_key_faculdade
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+    depends_on:
+      db_auth:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+
+  # Microsserviço de Pagamentos (REQ05, REQ06, REQ07-publisher)
+  payment-service:
+    build: ./payment-service
+    environment:
+      - DATABASE_URL=postgres://user:password@db_payment:5432/payment_db
+      - DB_HOST=db_payment
+      - DB_PORT=5432
+      - DB_NAME=payment_db
+      - DB_USER=user
+      - DB_PASSWORD=password
+      - JWT_SECRET=super_secret_key_faculdade
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - MERCADOPAGO_API_URL=https://api.mercadopago.com/checkout/preferences
+      - MERCADOPAGO_ACCESS_TOKEN=
+    depends_on:
+      db_payment:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+
+  # Microsserviço de Conteúdo / Registro de Ocorrências (REQ08 a REQ15)
+  content-service:
+    build: ./content-service
+    environment:
+      - DATABASE_URL=postgres://user:password@db_content:5432/content_db
+      - DB_HOST=db_content
+      - DB_PORT=5432
+      - DB_NAME=content_db
+      - DB_USER=user
+      - DB_PASSWORD=password
+      - JWT_SECRET=super_secret_key_faculdade
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+    volumes:
+      - content_uploads:/app/uploads
+    depends_on:
+      db_content:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+
+  # Message Broker
+  rabbitmq:
+    image: rabbitmq:3-management
+    hostname: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Microsserviço de Notificações (REQ07, REQ10, REQ11-email, REQ02-email)
+  notification-service:
+    build: ./notification-service
+    environment:
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - SMTP_FROM=Veridit <no-reply@veridit.com.br>
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: on-failure
+
+  # Banco de Dados da Autenticação
+  db_auth:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: auth_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - auth_data:/var/lib/postgresql/data
+
+  # Banco de Dados do Pagamento (bancos separados isolam os microsserviços)
+  db_payment:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: payment_db
+    ports:
+      - "5434:5432"
+    volumes:
+      - payment_data:/var/lib/postgresql/data
+
+  # Banco de Dados de Conteúdo / Registros
+  db_content:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: content_db
+    ports:
+      - "5435:5432"
+    volumes:
+      - content_data:/var/lib/postgresql/data
+
+# DECLARAÇÃO GLOBAL DOS VOLUMES
+volumes:
+  auth_data:
+  payment_data:
+  content_data:
+  content_uploads:
